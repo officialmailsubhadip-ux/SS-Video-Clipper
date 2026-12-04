@@ -13,11 +13,13 @@ Turn any YouTube video or local video into vertical **9:16 YouTube Shorts** with
 
 ---
 
-## Download (Windows `.exe`)
+## Download (Windows `.exe` & Android `.apk`)
 
 1. Go to the **[Releases](../../releases)** page.
-2. Download `SS-Video-Clipper.exe` from the latest release.
-3. Double-click to run — FFmpeg is bundled, and the Whisper model downloads automatically on first run.
+2. Download:
+   - **`SS-Video-Clipper.exe`** for Windows PC (FFmpeg bundled; Whisper model downloads on first run).
+   - **`SS-Video-Clipper.apk`** for Android phones (uses Gemini API for audio analysis + Android FFmpeg, no PC required).
+3. Install / run and paste your free Gemini API key in **Settings**.
 
 ---
 

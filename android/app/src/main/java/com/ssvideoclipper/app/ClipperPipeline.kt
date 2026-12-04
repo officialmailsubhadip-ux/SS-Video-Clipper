@@ -1,0 +1,298 @@
+package com.ssvideoclipper.app
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.ReturnCode
+import com.yausername.ffmpeg.FFmpeg
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+data class RenderedClip(
+    val index: Int,
+    val spec: ViralClipSpec,
+    val localFile: File,
+    val galleryDisplayName: String
+)
+
+object ClipperPipeline {
+
+    @Volatile
+    private var ytInitialized = false
+
+    @Synchronized
+    private fun ensureYoutubeDl(context: Context, onLog: (String) -> Unit) {
+        if (ytInitialized) return
+        onLog("Initializing YouTube downloader...")
+        YoutubeDL.getInstance().init(context.applicationContext)
+        FFmpeg.getInstance().init(context.applicationContext)
+        ytInitialized = true
+    }
+
+    fun run(
+        context: Context,
+        youtubeUrl: String,
+        localVideoUri: Uri?,
+        numClips: Int,
+        clipLength: String,
+        apiKey: String,
+        onProgress: (Float) -> Unit,
+        onLog: (String) -> Unit
+    ): List<RenderedClip> {
+        val workDir = File(context.cacheDir, "clipper_work").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        val clipsDir = File(context.filesDir, "clips").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+
+        onProgress(0.05f)
+        val sourceVideo = when {
+            localVideoUri != null -> copyUriToFile(context, localVideoUri, workDir, onLog)
+            youtubeUrl.isNotBlank() -> downloadYoutubeVideo(context, youtubeUrl.trim(), workDir, onLog)
+            else -> throw IllegalArgumentException("Please enter a YouTube link or pick a video.")
+        }
+
+        onProgress(0.25f)
+        val durationSec = probeDurationSeconds(sourceVideo)
+        if (durationSec <= 1.0) {
+            throw IllegalStateException("Could not read video duration.")
+        }
+
+        val audioFile = File(workDir, "audio.mp3")
+        extractAudio(sourceVideo, audioFile, onLog)
+        onProgress(0.40f)
+
+        val (minLen, maxLen) = when (clipLength) {
+            "15-30s" -> 15 to 30
+            "45-60s" -> 45 to 60
+            else -> 30 to 60
+        }
+
+        val gemini = GeminiAudioClient(apiKey.trim())
+        val specs = gemini.analyzeAudioForClips(
+            audioFile = audioFile,
+            totalDurationSec = durationSec,
+            numClips = numClips,
+            minLenSec = minLen,
+            maxLenSec = maxLen,
+            onLog = onLog
+        )
+        onProgress(0.65f)
+
+        val rendered = mutableListOf<RenderedClip>()
+        val total = specs.size
+        specs.forEachIndexed { idx, spec ->
+            val clipNum = idx + 1
+            onLog("Rendering 9:16 clip $clipNum/$total: ${spec.title}")
+            val outMp4 = File(clipsDir, "clip_$clipNum.mp4")
+            val assFile = File(workDir, "clip_$clipNum.ass")
+            writeAssFile(spec, assFile)
+            renderVerticalClip(sourceVideo, assFile, outMp4, spec.start, spec.end)
+
+            val galleryName = "SS_Clip_${System.currentTimeMillis()}_$clipNum.mp4"
+            saveVideoToGallery(context, outMp4, galleryName)
+            saveMetadataFiles(clipsDir, clipNum, spec)
+
+            rendered.add(RenderedClip(clipNum, spec, outMp4, galleryName))
+            onProgress(0.65f + 0.35f * (clipNum.toFloat() / total))
+        }
+
+        onLog("Done! ${rendered.size} clips saved to Movies/SS-Video-Clipper.")
+        return rendered
+    }
+
+    private fun copyUriToFile(
+        context: Context,
+        uri: Uri,
+        workDir: File,
+        onLog: (String) -> Unit
+    ): File {
+        onLog("Loading selected video from device...")
+        val dest = File(workDir, "input_video.mp4")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            dest.outputStream().use { output -> input.copyTo(output) }
+        } ?: throw IllegalStateException("Cannot open selected video file.")
+        return dest
+    }
+
+    private fun downloadYoutubeVideo(
+        context: Context,
+        url: String,
+        workDir: File,
+        onLog: (String) -> Unit
+    ): File {
+        ensureYoutubeDl(context, onLog)
+        onLog("Downloading YouTube video (max 720p)...")
+        val req = YoutubeDLRequest(url).apply {
+            addOption("-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best")
+            addOption("--merge-output-format", "mp4")
+            addOption("--no-playlist")
+            addOption("-o", File(workDir, "yt_video.%(ext)s").absolutePath)
+        }
+        YoutubeDL.getInstance().execute(req, null) { progress, _, _ ->
+            if (progress >= 0) {
+                onLog("Downloading: ${progress.toInt()}%")
+            }
+        }
+        return workDir.listFiles()?.firstOrNull {
+            it.isFile && it.name.startsWith("yt_video") && it.length() > 0
+        } ?: throw IllegalStateException("YouTube download finished but video file was not found.")
+    }
+
+    private fun probeDurationSeconds(videoFile: File): Double {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            ms / 1000.0
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun extractAudio(videoFile: File, audioOut: File, onLog: (String) -> Unit) {
+        onLog("Extracting compressed audio for Gemini...")
+        val cmd = "-y -i \"${videoFile.absolutePath}\" -vn -ac 1 -ar 16000 -b:a 48k \"${audioOut.absolutePath}\""
+        val session = FFmpegKit.execute(cmd)
+        if (!ReturnCode.isSuccess(session.returnCode) || !audioOut.exists()) {
+            throw IllegalStateException("FFmpeg audio extraction failed: ${session.failStackTrace}")
+        }
+    }
+
+    private fun writeAssFile(spec: ViralClipSpec, assFile: File) {
+        val sb = StringBuilder()
+        sb.append(
+            """
+            [Script Info]
+            Title: SS-Video Clipper
+            ScriptType: v4.00+
+            PlayResX: 1080
+            PlayResY: 1920
+            WrapStyle: 0
+            ScaledBorderAndShadow: yes
+
+            [V4+ Styles]
+            Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+            Style: Default,sans-serif,72,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,6,3,2,60,60,280,1
+            Style: Hook,sans-serif,64,&H0000FFFF,&H00FFFFFF,&H00000000,&HC0000000,-1,0,0,0,100,100,0,0,3,10,0,8,70,70,180,1
+
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            """.trimIndent()
+        ).append("\n")
+
+        if (spec.hookText.isNotBlank()) {
+            val hookEscaped = escapeAss(spec.hookText.uppercase())
+            sb.append("Dialogue: 1,0:00:00.00,0:00:02.00,Hook,,0,0,0,,$hookEscaped\n")
+        }
+
+        for (sub in spec.subtitles) {
+            sb.append(
+                "Dialogue: 0,${formatAssTime(sub.start)},${formatAssTime(sub.end)},Default,,0,0,0,,${escapeAss(sub.text)}\n"
+            )
+        }
+        assFile.writeText(sb.toString(), Charsets.UTF_8)
+    }
+
+    private fun renderVerticalClip(
+        sourceVideo: File,
+        assFile: File,
+        outputMp4: File,
+        startSec: Double,
+        endSec: Double
+    ) {
+        val duration = maxOf(1.0, endSec - startSec)
+        val escapedAssPath = assFile.absolutePath.replace("\\", "/").replace(":", "\\:")
+        val vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,ass='$escapedAssPath'"
+
+        // Try hardware H.264 first, then fallback to mpeg4 if device encoder rejects
+        val codecs = listOf("-c:v h264_mediacodec -b:v 4M", "-c:v mpeg4 -q:v 4")
+        var lastTrace: String? = null
+
+        for (vCodec in codecs) {
+            val cmd = "-y -ss ${"%.3f".format(startSec)} -i \"${sourceVideo.absolutePath}\" " +
+                "-t ${"%.3f".format(duration)} -vf \"$vf\" $vCodec -c:a aac -b:a 128k " +
+                "-movflags +faststart \"${outputMp4.absolutePath}\""
+            val session = FFmpegKit.execute(cmd)
+            if (ReturnCode.isSuccess(session.returnCode) && outputMp4.exists() && outputMp4.length() > 1024) {
+                return
+            }
+            lastTrace = session.output
+        }
+        throw IllegalStateException("FFmpeg render failed:\n${lastTrace?.takeLast(600)}")
+    }
+
+    private fun saveVideoToGallery(context: Context, videoFile: File, displayName: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SS-Video-Clipper")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                videoFile.inputStream().use { it.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            context.contentResolver.update(uri, values, null, null)
+        } else {
+            @Suppress("DEPRECATION")
+            val moviesDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "SS-Video-Clipper"
+            ).apply { mkdirs() }
+            videoFile.copyTo(File(moviesDir, displayName), overwrite = true)
+        }
+    }
+
+    private fun saveMetadataFiles(clipsDir: File, index: Int, spec: ViralClipSpec) {
+        val txt = buildString {
+            appendLine("TITLE:")
+            appendLine(spec.title)
+            appendLine()
+            appendLine("DESCRIPTION:")
+            appendLine(spec.description)
+            appendLine()
+            appendLine("TAGS:")
+            appendLine(spec.tags.joinToString(", "))
+        }
+        File(clipsDir, "clip_$index.txt").writeText(txt, Charsets.UTF_8)
+
+        val json = JSONObject().apply {
+            put("clip", index)
+            put("start", spec.start)
+            put("end", spec.end)
+            put("title", spec.title)
+            put("description", spec.description)
+            put("tags", JSONArray(spec.tags))
+            put("hook_text", spec.hookText)
+        }
+        File(clipsDir, "clip_$index.json").writeText(json.toString(2), Charsets.UTF_8)
+    }
+
+    private fun formatAssTime(seconds: Double): String {
+        val s = maxOf(0.0, seconds)
+        val h = (s / 3600).toInt()
+        val m = ((s % 3600) / 60).toInt()
+        val sec = s % 60
+        return "%d:%02d:%05.2f".format(h, m, sec)
+    }
+
+    private fun escapeAss(text: String): String {
+        return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+    }
+}
