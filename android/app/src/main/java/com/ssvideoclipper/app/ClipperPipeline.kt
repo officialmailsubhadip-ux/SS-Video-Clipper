@@ -154,7 +154,8 @@ object ClipperPipeline {
             addOption("--merge-output-format", "mp4")
             addOption("--no-playlist")
             addOption("--no-check-certificates")
-            addOption("--extractor-args", "youtube:player_client=android,web")
+            addOption("--retries", "15")
+            addOption("--fragment-retries", "15")
             addOption("-o", File(workDir, "yt_video.%(ext)s").absolutePath)
         }
         try {
@@ -164,12 +165,14 @@ object ClipperPipeline {
                 }
             }
         } catch (e: Exception) {
-            onLog("Download failed (${e.message}), retrying with fallback client...")
+            onLog("Download interrupted (${e.message}), retrying with fallback client...")
             val fallbackReq = YoutubeDLRequest(url).apply {
                 addOption("-f", "best[height<=720][ext=mp4]/best")
                 addOption("--no-playlist")
                 addOption("--no-check-certificates")
-                addOption("--extractor-args", "youtube:player_client=tv_embedded,ios")
+                addOption("--retries", "15")
+                addOption("--fragment-retries", "15")
+                addOption("--extractor-args", "youtube:player_client=android_vr,mweb,web")
                 addOption("-o", File(workDir, "yt_video.%(ext)s").absolutePath)
             }
             YoutubeDL.getInstance().execute(fallbackReq, null) { progress, _, _ ->
