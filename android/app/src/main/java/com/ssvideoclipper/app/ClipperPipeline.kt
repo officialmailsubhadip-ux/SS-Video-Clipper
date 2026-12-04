@@ -26,13 +26,30 @@ object ClipperPipeline {
     @Volatile
     private var ytInitialized = false
 
+    @Volatile
+    private var ytUpdatedThisSession = false
+
     @Synchronized
     private fun ensureYoutubeDl(context: Context, onLog: (String) -> Unit) {
-        if (ytInitialized) return
-        onLog("Initializing YouTube downloader...")
-        YoutubeDL.getInstance().init(context.applicationContext)
-        FFmpeg.getInstance().init(context.applicationContext)
-        ytInitialized = true
+        if (!ytInitialized) {
+            onLog("Initializing YouTube downloader...")
+            YoutubeDL.getInstance().init(context.applicationContext)
+            FFmpeg.getInstance().init(context.applicationContext)
+            ytInitialized = true
+        }
+        if (!ytUpdatedThisSession) {
+            try {
+                onLog("Checking for latest yt-dlp update...")
+                val status = YoutubeDL.getInstance().updateYoutubeDL(
+                    context.applicationContext,
+                    YoutubeDL.UpdateChannel.NIGHTLY
+                )
+                onLog("yt-dlp update status: $status")
+            } catch (e: Exception) {
+                onLog("yt-dlp update skipped: ${e.message}")
+            }
+            ytUpdatedThisSession = true
+        }
     }
 
     fun run(
@@ -136,11 +153,29 @@ object ClipperPipeline {
             addOption("-f", "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best")
             addOption("--merge-output-format", "mp4")
             addOption("--no-playlist")
+            addOption("--no-check-certificates")
+            addOption("--extractor-args", "youtube:player_client=android,web")
             addOption("-o", File(workDir, "yt_video.%(ext)s").absolutePath)
         }
-        YoutubeDL.getInstance().execute(req, null) { progress, _, _ ->
-            if (progress >= 0) {
-                onLog("Downloading: ${progress.toInt()}%")
+        try {
+            YoutubeDL.getInstance().execute(req, null) { progress, _, _ ->
+                if (progress >= 0) {
+                    onLog("Downloading: ${progress.toInt()}%")
+                }
+            }
+        } catch (e: Exception) {
+            onLog("Download failed (${e.message}), retrying with fallback client...")
+            val fallbackReq = YoutubeDLRequest(url).apply {
+                addOption("-f", "best[height<=720][ext=mp4]/best")
+                addOption("--no-playlist")
+                addOption("--no-check-certificates")
+                addOption("--extractor-args", "youtube:player_client=tv_embedded,ios")
+                addOption("-o", File(workDir, "yt_video.%(ext)s").absolutePath)
+            }
+            YoutubeDL.getInstance().execute(fallbackReq, null) { progress, _, _ ->
+                if (progress >= 0) {
+                    onLog("Downloading: ${progress.toInt()}%")
+                }
             }
         }
         return workDir.listFiles()?.firstOrNull {
