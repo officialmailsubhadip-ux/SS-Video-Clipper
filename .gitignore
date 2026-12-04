@@ -1,0 +1,32 @@
+# Environment & Secrets
+.env
+.env.*
+config.json
+*.key
+
+# Output & Models
+output/
+models/
+downloads/
+temp/
+
+# Build & Packaging
+dist/
+build/
+*.spec.bak
+
+# Python
+__pycache__/
+_pycache_/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+ENV/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1 @@
+"""SS-Video Clipper package."""
