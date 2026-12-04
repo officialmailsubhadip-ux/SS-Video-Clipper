@@ -7,8 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.ReturnCode
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -70,7 +68,7 @@ object ClipperPipeline {
         }
 
         val audioFile = File(workDir, "audio.mp3")
-        extractAudio(sourceVideo, audioFile, onLog)
+        extractAudio(context, sourceVideo, audioFile, onLog)
         onProgress(0.40f)
 
         val (minLen, maxLen) = when (clipLength) {
@@ -98,7 +96,7 @@ object ClipperPipeline {
             val outMp4 = File(clipsDir, "clip_$clipNum.mp4")
             val assFile = File(workDir, "clip_$clipNum.ass")
             writeAssFile(spec, assFile)
-            renderVerticalClip(sourceVideo, assFile, outMp4, spec.start, spec.end)
+            renderVerticalClip(context, sourceVideo, assFile, outMp4, spec.start, spec.end)
 
             val galleryName = "SS_Clip_${System.currentTimeMillis()}_$clipNum.mp4"
             saveVideoToGallery(context, outMp4, galleryName)
@@ -161,12 +159,37 @@ object ClipperPipeline {
         }
     }
 
-    private fun extractAudio(videoFile: File, audioOut: File, onLog: (String) -> Unit) {
+    private fun runFfmpeg(context: Context, args: List<String>, workDir: File): Pair<Int, String> {
+        ensureYoutubeDl(context) {}
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        val ffmpegBin = File(nativeDir, "libffmpeg.so")
+        if (!ffmpegBin.exists()) {
+            throw IllegalStateException("Bundled FFmpeg binary not found at ${ffmpegBin.absolutePath}")
+        }
+        val cmd = listOf(ffmpegBin.absolutePath) + args
+        val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
+        val env = pb.environment()
+        val existingLd = env["LD_LIBRARY_PATH"] ?: ""
+        env["LD_LIBRARY_PATH"] = if (existingLd.isBlank()) nativeDir else "$nativeDir:$existingLd"
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        return code to output
+    }
+
+    private fun extractAudio(context: Context, videoFile: File, audioOut: File, onLog: (String) -> Unit) {
         onLog("Extracting compressed audio for Gemini...")
-        val cmd = "-y -i \"${videoFile.absolutePath}\" -vn -ac 1 -ar 16000 -b:a 48k \"${audioOut.absolutePath}\""
-        val session = FFmpegKit.execute(cmd)
-        if (!ReturnCode.isSuccess(session.returnCode) || !audioOut.exists()) {
-            throw IllegalStateException("FFmpeg audio extraction failed: ${session.failStackTrace}")
+        val (code, out) = runFfmpeg(
+            context,
+            listOf(
+                "-y", "-i", videoFile.absolutePath,
+                "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k",
+                audioOut.absolutePath
+            ),
+            audioOut.parentFile ?: context.cacheDir
+        )
+        if (code != 0 || !audioOut.exists()) {
+            throw IllegalStateException("FFmpeg audio extraction failed:\n${out.takeLast(500)}")
         }
     }
 
@@ -206,6 +229,7 @@ object ClipperPipeline {
     }
 
     private fun renderVerticalClip(
+        context: Context,
         sourceVideo: File,
         assFile: File,
         outputMp4: File,
@@ -213,24 +237,44 @@ object ClipperPipeline {
         endSec: Double
     ) {
         val duration = maxOf(1.0, endSec - startSec)
-        val escapedAssPath = assFile.absolutePath.replace("\\", "/").replace(":", "\\:")
-        val vf = "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,ass='$escapedAssPath'"
+        val workDir = assFile.parentFile ?: context.cacheDir
 
-        // Try hardware H.264 first, then fallback to mpeg4 if device encoder rejects
-        val codecs = listOf("-c:v h264_mediacodec -b:v 4M", "-c:v mpeg4 -q:v 4")
-        var lastTrace: String? = null
+        // Try with ASS subtitles first, and fall back to pure 9:16 crop if libass isn't in the build
+        val filters = listOf(
+            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,ass=${assFile.name}",
+            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+        )
+        val codecs = listOf(
+            listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "24"),
+            listOf("-c:v", "mpeg4", "-q:v", "4")
+        )
 
-        for (vCodec in codecs) {
-            val cmd = "-y -ss ${"%.3f".format(startSec)} -i \"${sourceVideo.absolutePath}\" " +
-                "-t ${"%.3f".format(duration)} -vf \"$vf\" $vCodec -c:a aac -b:a 128k " +
-                "-movflags +faststart \"${outputMp4.absolutePath}\""
-            val session = FFmpegKit.execute(cmd)
-            if (ReturnCode.isSuccess(session.returnCode) && outputMp4.exists() && outputMp4.length() > 1024) {
-                return
+        var lastOut = ""
+        for (vf in filters) {
+            for (vCodec in codecs) {
+                val args = mutableListOf(
+                    "-y",
+                    "-ss", "%.3f".format(startSec),
+                    "-i", sourceVideo.absolutePath,
+                    "-t", "%.3f".format(duration),
+                    "-vf", vf
+                )
+                args.addAll(vCodec)
+                args.addAll(
+                    listOf(
+                        "-c:a", "aac", "-b:a", "128k",
+                        "-movflags", "+faststart",
+                        outputMp4.absolutePath
+                    )
+                )
+                val (code, out) = runFfmpeg(context, args, workDir)
+                if (code == 0 && outputMp4.exists() && outputMp4.length() > 1024) {
+                    return
+                }
+                lastOut = out
             }
-            lastTrace = session.output
         }
-        throw IllegalStateException("FFmpeg render failed:\n${lastTrace?.takeLast(600)}")
+        throw IllegalStateException("FFmpeg render failed:\n${lastOut.takeLast(600)}")
     }
 
     private fun saveVideoToGallery(context: Context, videoFile: File, displayName: String) {

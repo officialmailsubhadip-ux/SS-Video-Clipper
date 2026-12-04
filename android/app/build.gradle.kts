@@ -72,7 +72,6 @@ dependencies {
     // YouTube downloader + FFmpeg for Android
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
-    implementation("dev.ffmpegkit-maintained:ffmpeg-kit-full:6.1.2")
 
     // HTTP client for Gemini Files & GenerateContent API
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

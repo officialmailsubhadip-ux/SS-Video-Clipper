@@ -1,3 +1,2 @@
-# Keep Kotlin & FFmpegKit / YoutubeDL classes
--keep class com.arthenica.ffmpegkit.** { *; }
+# Keep YoutubeDL classes
 -keep class com.yausername.** { *; }
