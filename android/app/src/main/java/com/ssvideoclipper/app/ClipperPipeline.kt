@@ -58,6 +58,7 @@ object ClipperPipeline {
         localVideoUri: Uri?,
         numClips: Int,
         clipLength: String,
+        layout: String,
         apiKey: String,
         onProgress: (Float) -> Unit,
         onLog: (String) -> Unit
@@ -113,7 +114,7 @@ object ClipperPipeline {
             val outMp4 = File(clipsDir, "clip_$clipNum.mp4")
             val assFile = File(workDir, "clip_$clipNum.ass")
             writeAssFile(spec, assFile)
-            renderVerticalClip(context, sourceVideo, assFile, outMp4, spec.start, spec.end)
+            renderVerticalClip(context, sourceVideo, assFile, outMp4, spec.start, spec.end, layout)
 
             val galleryName = "SS_Clip_${System.currentTimeMillis()}_$clipNum.mp4"
             saveVideoToGallery(context, outMp4, galleryName)
@@ -272,31 +273,45 @@ object ClipperPipeline {
         assFile: File,
         outputMp4: File,
         startSec: Double,
-        endSec: Double
+        endSec: Double,
+        layout: String
     ) {
         val duration = maxOf(1.0, endSec - startSec)
         val workDir = assFile.parentFile ?: context.cacheDir
 
-        // Try with ASS subtitles first, and fall back to pure 9:16 crop if libass isn't in the build
-        val filters = listOf(
-            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,ass=${assFile.name}",
-            "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
-        )
+        val filterSpecs = when (layout) {
+            "Split Top/Bottom" -> listOf(
+                true to "[0:v]split=2[left][right];[left]crop=iw/2:ih:0:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top];[right]crop=iw/2:ih:iw/2:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot];[top][bot]vstack=inputs=2,ass=${assFile.name}[vout]",
+                true to "[0:v]split=2[left][right];[left]crop=iw/2:ih:0:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top];[right]crop=iw/2:ih:iw/2:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot];[top][bot]vstack=inputs=2[vout]"
+            )
+            "Fit + Blur" -> listOf(
+                true to "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg_blur];[fg]scale=1080:-2[fg_scaled];[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2,ass=${assFile.name}[vout]",
+                true to "[0:v]split=2[bg][fg];[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg_blur];[fg]scale=1080:-2[fg_scaled];[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2[vout]"
+            )
+            else -> listOf(
+                false to "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,ass=${assFile.name}",
+                false to "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"
+            )
+        }
         val codecs = listOf(
             listOf("-c:v", "libx264", "-preset", "veryfast", "-crf", "24"),
             listOf("-c:v", "mpeg4", "-q:v", "4")
         )
 
         var lastOut = ""
-        for (vf in filters) {
+        for ((isComplex, filterStr) in filterSpecs) {
             for (vCodec in codecs) {
                 val args = mutableListOf(
                     "-y",
                     "-ss", "%.3f".format(startSec),
                     "-i", sourceVideo.absolutePath,
-                    "-t", "%.3f".format(duration),
-                    "-vf", vf
+                    "-t", "%.3f".format(duration)
                 )
+                if (isComplex) {
+                    args.addAll(listOf("-filter_complex", filterStr, "-map", "[vout]", "-map", "0:a?"))
+                } else {
+                    args.addAll(listOf("-vf", filterStr))
+                }
                 args.addAll(vCodec)
                 args.addAll(
                     listOf(

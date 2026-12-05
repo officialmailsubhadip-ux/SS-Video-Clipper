@@ -62,6 +62,12 @@ CLIP_LENGTH_RANGES = {
     "45-60s": (45, 60),
 }
 
+LAYOUT_MODES = {
+    "Center Crop": "center",
+    "Split Top/Bottom": "split",
+    "Fit + Blur": "blur",
+}
+
 
 @dataclass
 class WordTimestamp:
@@ -582,20 +588,16 @@ def render_clip(
     hook_text: str,
     segments: list[TranscriptSegment],
     ffmpeg_exe: str,
+    layout: str = "Center Crop",
 ) -> None:
-    """Cut, crop to 9:16 (1080x1920), and burn hook_text + word-highlighted subtitles."""
+    """Cut, format to 9:16 (1080x1920), and burn hook_text + word-highlighted subtitles."""
     duration = max(1.0, clip_end - clip_start)
     words = _collect_words_in_range(segments, clip_start, clip_end)
+    mode = LAYOUT_MODES.get(layout, layout.lower())
 
     with tempfile.TemporaryDirectory() as tmpdir:
         ass_path = Path(tmpdir) / "subtitles.ass"
         _build_ass_subtitles(words, hook_text, ass_path)
-
-        vf_filter = (
-            "scale=1080:1920:force_original_aspect_ratio=increase,"
-            "crop=1080:1920,"
-            f"ass={ass_path.name}"
-        )
 
         cmd = [
             ffmpeg_exe,
@@ -606,8 +608,33 @@ def render_clip(
             str(source_video.resolve()),
             "-t",
             f"{duration:.3f}",
-            "-vf",
-            vf_filter,
+        ]
+
+        if mode == "split":
+            filter_complex = (
+                "[0:v]split=2[left][right];"
+                "[left]crop=iw/2:ih:0:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top];"
+                "[right]crop=iw/2:ih:iw/2:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot];"
+                f"[top][bot]vstack=inputs=2,ass={ass_path.name}[vout]"
+            )
+            cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]", "-map", "0:a?"])
+        elif mode == "blur":
+            filter_complex = (
+                "[0:v]split=2[bg][fg];"
+                "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg_blur];"
+                "[fg]scale=1080:-2[fg_scaled];"
+                f"[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2,ass={ass_path.name}[vout]"
+            )
+            cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]", "-map", "0:a?"])
+        else:
+            vf_filter = (
+                "scale=1080:1920:force_original_aspect_ratio=increase,"
+                "crop=1080:1920,"
+                f"ass={ass_path.name}"
+            )
+            cmd.extend(["-vf", vf_filter])
+
+        cmd.extend([
             "-c:v",
             "libx264",
             "-preset",
@@ -621,7 +648,7 @@ def render_clip(
             "-movflags",
             "+faststart",
             str(output_mp4.resolve()),
-        ]
+        ])
 
         proc = subprocess.run(
             cmd,
@@ -721,6 +748,7 @@ def run_pipeline(
     whisper_model: str = "small",
     num_clips: int = 5,
     clip_length: str = "30-60s",
+    layout: str = "Center Crop",
     api_key: Optional[str] = None,
     log: Optional[Callable[[str], None]] = None,
     progress: Optional[Callable[[float], None]] = None,
@@ -777,6 +805,7 @@ def run_pipeline(
                 hook_text=clip["hook_text"],
                 segments=segments,
                 ffmpeg_exe=ffmpeg_exe,
+                layout=layout,
             )
             rendered_paths.append(mp4_path)
             prog_fn(0.65 + 0.30 * (idx / total))

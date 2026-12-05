@@ -155,6 +155,13 @@ MOBILE_HTML = """<!DOCTYPE html>
           </div>
         </div>
 
+        <label for="layout">Layout</label>
+        <select id="layout" name="layout">
+          <option value="Split Top/Bottom" selected>Split Top/Bottom (Podcasts)</option>
+          <option value="Fit + Blur">Fit + Blur (No Crop)</option>
+          <option value="Center Crop">Center Crop (Solo)</option>
+        </select>
+
         <button id="submitBtn" type="submit">Create Short Clips</button>
         <div id="errBox" class="error-msg"></div>
       </form>
@@ -189,7 +196,8 @@ MOBILE_HTML = """<!DOCTYPE html>
         url: document.getElementById("url").value.trim(),
         model: document.getElementById("model").value,
         num_clips: parseInt(document.getElementById("num_clips").value, 10),
-        clip_length: document.getElementById("clip_length").value
+        clip_length: document.getElementById("clip_length").value,
+        layout: document.getElementById("layout").value
       };
       try {
         const res = await fetch("/api/start", {
@@ -304,6 +312,7 @@ class PhoneModeServer:
             model = str(data.get("model") or "small").strip()
             num_clips = int(data.get("num_clips") or 5)
             clip_length = str(data.get("clip_length") or "30-60s").strip()
+            layout = str(data.get("layout") or "Split Top/Bottom").strip()
 
             if not url:
                 return jsonify({"error": "Please enter a YouTube URL."}), 400
@@ -326,6 +335,7 @@ class PhoneModeServer:
                         whisper_model=model,
                         num_clips=num_clips,
                         clip_length=clip_length,
+                        layout=layout,
                         api_key=load_api_key(),
                         log=self._log,
                         progress=self._set_progress,

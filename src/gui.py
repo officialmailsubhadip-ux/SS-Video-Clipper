@@ -257,11 +257,21 @@ class ClipperApp(ctk.CTk):
             width=120,
         ).grid(row=1, column=2, sticky="w", padx=(0, 16), pady=(4, 0))
 
+        # Video Layout (handles 2-person podcasts cleanly)
+        ctk.CTkLabel(grid, text="Layout").grid(row=0, column=3, sticky="w", padx=(0, 16))
+        self.layout_var = ctk.StringVar(value="Split Top/Bottom")
+        ctk.CTkOptionMenu(
+            grid,
+            values=["Split Top/Bottom", "Fit + Blur", "Center Crop"],
+            variable=self.layout_var,
+            width=155,
+        ).grid(row=1, column=3, sticky="w", padx=(0, 16), pady=(4, 0))
+
         # Output folder picker
-        ctk.CTkLabel(grid, text="Output Folder").grid(row=0, column=3, sticky="w")
+        ctk.CTkLabel(grid, text="Output Folder").grid(row=0, column=4, sticky="w")
         out_row = ctk.CTkFrame(grid, fg_color="transparent")
-        out_row.grid(row=1, column=3, sticky="ew", pady=(4, 0))
-        grid.columnconfigure(3, weight=1)
+        out_row.grid(row=1, column=4, sticky="ew", pady=(4, 0))
+        grid.columnconfigure(4, weight=1)
 
         self.output_var = ctk.StringVar(value=str(self._output_dir))
         ctk.CTkEntry(out_row, textvariable=self.output_var, state="readonly").pack(
@@ -449,6 +459,7 @@ class ClipperApp(ctk.CTk):
         model = self.model_var.get()
         num_clips = int(self.num_clips_var.get())
         clip_length = self.length_var.get()
+        layout = self.layout_var.get()
         out_dir = self._output_dir
 
         def worker() -> None:
@@ -459,6 +470,7 @@ class ClipperApp(ctk.CTk):
                     whisper_model=model,
                     num_clips=num_clips,
                     clip_length=clip_length,
+                    layout=layout,
                     api_key=api_key,
                     log=self._append_log,
                     progress=self._set_progress,
