@@ -380,7 +380,10 @@ Transcript:
     client = genai.Client(api_key=api_key.strip())
 
     last_error: Optional[Exception] = None
-    for model_name in ("gemini-2.5-flash", "gemini-2.0-flash"):
+    candidate_models = ["gemini-3.8-flash", "gemini-2.5-flash"]
+
+    def _try_model(model_name: str) -> Optional[list[dict]]:
+        nonlocal last_error
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -404,6 +407,24 @@ Transcript:
         except Exception as exc:
             last_error = exc
             log(f"Model {model_name} failed ({exc}), trying fallback if available...")
+            return None
+
+    for model_name in candidate_models:
+        res = _try_model(model_name)
+        if res is not None:
+            return res
+
+    # Dynamic discovery fallback in case model names change in the future
+    try:
+        for m in client.models.list():
+            m_name = (getattr(m, "name", "") or "").replace("models/", "")
+            methods = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
+            if "flash" in m_name.lower() and m_name not in candidate_models and (not methods or "generateContent" in methods):
+                res = _try_model(m_name)
+                if res is not None:
+                    return res
+    except Exception:
+        pass
 
     raise PipelineError(f"Gemini API error: {last_error}")
 

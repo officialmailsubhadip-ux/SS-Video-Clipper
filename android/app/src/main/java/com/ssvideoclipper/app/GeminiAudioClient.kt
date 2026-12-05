@@ -187,38 +187,84 @@ class GeminiAudioClient(private val apiKey: String) {
         }.toString()
 
         var lastError: String? = null
-        for (model in listOf("gemini-2.5-flash", "gemini-2.0-flash")) {
-            onLog("Asking $model to pick $targetCount viral clips...")
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
+        val candidates = mutableListOf("gemini-3.8-flash", "gemini-2.5-flash")
+        for (model in candidates) {
+            val res = tryGenerateWithModel(model, payload, totalDurationSec, numClips, onLog)
+            if (res.first != null) return res.first!!
+            lastError = res.second
+        }
 
-            client.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    lastError = "($model HTTP ${resp.code}): $body"
-                    return@use
-                }
-                val root = JSONObject(body)
-                val text = root
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-                    .trim()
-                    .removePrefix("```json")
-                    .removePrefix("```")
-                    .removeSuffix("```")
-                    .trim()
-
-                val arr = JSONArray(text)
-                return parseClips(arr, totalDurationSec, numClips)
+        // Dynamic fallback from available models list
+        for (model in fetchAvailableFlashModels()) {
+            if (model !in candidates) {
+                val res = tryGenerateWithModel(model, payload, totalDurationSec, numClips, onLog)
+                if (res.first != null) return res.first!!
+                lastError = res.second
             }
         }
         throw IllegalStateException("Gemini API error: $lastError")
+    }
+
+    private fun tryGenerateWithModel(
+        model: String,
+        payload: String,
+        totalDurationSec: Double,
+        numClips: Int,
+        onLog: (String) -> Unit
+    ): Pair<List<ViralClipSpec>?, String?> {
+        onLog("Asking $model to pick clips...")
+        val req = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey")
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                return null to "($model HTTP ${resp.code}): $body"
+            }
+            val root = JSONObject(body)
+            val text = root
+                .getJSONArray("candidates")
+                .getJSONObject(0)
+                .getJSONObject("content")
+                .getJSONArray("parts")
+                .getJSONObject(0)
+                .getString("text")
+                .trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+
+            val arr = JSONArray(text)
+            return parseClips(arr, totalDurationSec, numClips) to null
+        }
+    }
+
+    private fun fetchAvailableFlashModels(): List<String> {
+        return try {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("models") ?: return emptyList()
+                val names = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val name = m.optString("name").removePrefix("models/")
+                    val methods = m.optJSONArray("supportedGenerationMethods")?.toString().orEmpty()
+                    if (name.contains("flash", ignoreCase = true) && methods.contains("generateContent")) {
+                        names.add(name)
+                    }
+                }
+                names.reversed()
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun parseClips(
