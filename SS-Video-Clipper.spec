@@ -14,9 +14,10 @@ hiddenimports = [
     "qrcode",
     "PIL",
     "dotenv",
+    "cv2",
 ]
 
-for pkg in ("customtkinter", "imageio_ffmpeg", "faster_whisper", "ctranslate2"):
+for pkg in ("customtkinter", "imageio_ffmpeg", "faster_whisper", "ctranslate2", "cv2"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

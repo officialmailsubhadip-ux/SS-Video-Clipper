@@ -157,8 +157,9 @@ MOBILE_HTML = """<!DOCTYPE html>
 
         <label for="layout">Layout</label>
         <select id="layout" name="layout">
-          <option value="Split Top/Bottom" selected>Split Top/Bottom (Podcasts)</option>
+          <option value="Auto Face-Track" selected>Auto Face-Track (Smart)</option>
           <option value="Fit + Blur">Fit + Blur (No Crop)</option>
+          <option value="Split Top/Bottom">Split Top/Bottom (Podcasts)</option>
           <option value="Center Crop">Center Crop (Solo)</option>
         </select>
 
@@ -312,7 +313,7 @@ class PhoneModeServer:
             model = str(data.get("model") or "small").strip()
             num_clips = int(data.get("num_clips") or 5)
             clip_length = str(data.get("clip_length") or "30-60s").strip()
-            layout = str(data.get("layout") or "Split Top/Bottom").strip()
+            layout = str(data.get("layout") or "Auto Face-Track").strip()
 
             if not url:
                 return jsonify({"error": "Please enter a YouTube URL."}), 400

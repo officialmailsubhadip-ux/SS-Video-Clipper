@@ -70,7 +70,7 @@ fun ClipperScreen() {
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var numClips by remember { mutableIntStateOf(3) }
     var clipLength by remember { mutableStateOf("30-60s") }
-    var layout by remember { mutableStateOf("Split Top/Bottom") }
+    var layout by remember { mutableStateOf("Fit + Blur") }
 
     var isRunning by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -254,7 +254,7 @@ fun ClipperScreen() {
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("Split Top/Bottom", "Fit + Blur", "Center Crop").forEach { mode ->
+                            listOf("Fit + Blur", "Split Top/Bottom", "Center Crop").forEach { mode ->
                                 FilterChip(
                                     selected = layout == mode,
                                     onClick = { layout = mode },

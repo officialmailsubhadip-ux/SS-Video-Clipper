@@ -63,9 +63,10 @@ CLIP_LENGTH_RANGES = {
 }
 
 LAYOUT_MODES = {
-    "Center Crop": "center",
+    "Auto Face-Track": "auto",
     "Split Top/Bottom": "split",
     "Fit + Blur": "blur",
+    "Center Crop": "center",
 }
 
 
@@ -580,6 +581,149 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
 
 
+def _analyze_face_segments(
+    source_video: Path,
+    clip_start: float,
+    clip_end: float,
+) -> list[tuple[float, float, str, float]]:
+    """Analyze clip frames with OpenCV Haar cascade to pick per-shot crop mode.
+
+    Returns list of (rel_start, rel_end, mode, center_x_norm) where mode is
+    'face', 'split', or 'blur'. Falls back to Fit+Blur if OpenCV is unavailable.
+    """
+    duration = max(1.0, clip_end - clip_start)
+    try:
+        import cv2
+    except Exception:
+        return [(0.0, duration, "blur", 0.5)]
+
+    cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+    if not cascade_path.exists():
+        return [(0.0, duration, "blur", 0.5)]
+
+    face_cascade = cv2.CascadeClassifier(str(cascade_path))
+    cap = cv2.VideoCapture(str(source_video))
+    if not cap.isOpened():
+        return [(0.0, duration, "blur", 0.5)]
+
+    sample_step = 0.5
+    samples: list[tuple[float, str, float]] = []
+    try:
+        t = 0.0
+        while t < duration - 0.1:
+            cap.set(cv2.CAP_PROP_POS_MSEC, (clip_start + t) * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+
+            h, w = frame.shape[:2]
+            target_w = 480
+            scale = target_w / float(w)
+            small = cv2.resize(frame, (target_w, max(1, int(h * scale))))
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+            faces = face_cascade.detectMultiScale(
+                gray,
+                scaleFactor=1.15,
+                minNeighbors=5,
+                minSize=(28, 28),
+            )
+
+            if len(faces) >= 2:
+                sorted_faces = sorted(faces, key=lambda f: f[2] * f[3], reverse=True)
+                f1, f2 = sorted_faces[0], sorted_faces[1]
+                c1 = (f1[0] + f1[2] * 0.5) / target_w
+                c2 = (f2[0] + f2[2] * 0.5) / target_w
+                if abs(c1 - c2) > 0.25:
+                    samples.append((t, "split", 0.5))
+                else:
+                    samples.append((t, "face", c1))
+            elif len(faces) == 1:
+                f1 = faces[0]
+                cx = (f1[0] + f1[2] * 0.5) / target_w
+                samples.append((t, "face", cx))
+            else:
+                samples.append((t, "blur", 0.5))
+
+            t += sample_step
+    finally:
+        cap.release()
+
+    if not samples:
+        return [(0.0, duration, "blur", 0.5)]
+
+    # Group consecutive samples into stable shot segments (min 1.0s to avoid flicker)
+    raw_segs: list[tuple[float, float, str, list[float]]] = []
+    for t, mode, cx in samples:
+        if not raw_segs:
+            raw_segs.append((t, min(duration, t + sample_step), mode, [cx]))
+            continue
+        prev_s, _, prev_m, prev_cxs = raw_segs[-1]
+        prev_avg = sum(prev_cxs) / len(prev_cxs)
+        same_shot = (mode == prev_m) and (mode != "face" or abs(cx - prev_avg) < 0.14)
+        if same_shot:
+            prev_cxs.append(cx)
+            raw_segs[-1] = (prev_s, min(duration, t + sample_step), prev_m, prev_cxs)
+        else:
+            raw_segs.append((t, min(duration, t + sample_step), mode, [cx]))
+
+    merged: list[tuple[float, float, str, float]] = []
+    for s, e, m, cxs in raw_segs:
+        avg_cx = sum(cxs) / len(cxs)
+        if merged and (e - s) < 1.0:
+            ps, _, pm, pcx = merged[-1]
+            merged[-1] = (ps, e, pm, pcx)
+        else:
+            merged.append((s, e, m, avg_cx))
+
+    if merged:
+        ps, _, pm, pcx = merged[-1]
+        merged[-1] = (ps, duration, pm, pcx)
+    return merged
+
+
+def _build_video_filter_args(
+    mode: str,
+    cx: float,
+    ass_name: Optional[str],
+    include_audio: bool = True,
+) -> list[str]:
+    """Return FFmpeg filter arguments for a 1080x1920 layout mode."""
+    ass_suffix = f",ass={ass_name}" if ass_name else ""
+    audio_map = ["-map", "0:a?"] if include_audio else []
+    if mode == "split":
+        fc = (
+            "[0:v]split=2[left][right];"
+            "[left]crop=iw/2:ih:0:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top];"
+            "[right]crop=iw/2:ih:iw/2:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot];"
+            f"[top][bot]vstack=inputs=2{ass_suffix}[vout]"
+        )
+        return ["-filter_complex", fc, "-map", "[vout]", *audio_map]
+    if mode == "blur":
+        fc = (
+            "[0:v]split=2[bg][fg];"
+            "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg_blur];"
+            "[fg]scale=1080:-2[fg_scaled];"
+            f"[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2{ass_suffix}[vout]"
+        )
+        return ["-filter_complex", fc, "-map", "[vout]", *audio_map]
+    if mode == "face":
+        clamped_cx = max(0.0, min(1.0, cx))
+        vf = (
+            "scale=1080:1920:force_original_aspect_ratio=increase,"
+            f"crop=1080:1920:x='max(0,min(iw-1080,iw*{clamped_cx:.4f}-540))':y='(ih-1920)/2'"
+            f"{ass_suffix}"
+        )
+        return ["-vf", vf]
+
+    vf = (
+        "scale=1080:1920:force_original_aspect_ratio=increase,"
+        "crop=1080:1920"
+        f"{ass_suffix}"
+    )
+    return ["-vf", vf]
+
+
 def render_clip(
     source_video: Path,
     output_mp4: Path,
@@ -588,7 +732,7 @@ def render_clip(
     hook_text: str,
     segments: list[TranscriptSegment],
     ffmpeg_exe: str,
-    layout: str = "Center Crop",
+    layout: str = "Auto Face-Track",
 ) -> None:
     """Cut, format to 9:16 (1080x1920), and burn hook_text + word-highlighted subtitles."""
     duration = max(1.0, clip_end - clip_start)
@@ -596,45 +740,121 @@ def render_clip(
     mode = LAYOUT_MODES.get(layout, layout.lower())
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        ass_path = Path(tmpdir) / "subtitles.ass"
+        tmp_path = Path(tmpdir)
+        ass_path = tmp_path / "subtitles.ass"
         _build_ass_subtitles(words, hook_text, ass_path)
 
-        cmd = [
+        if mode == "auto":
+            shot_segments = _analyze_face_segments(source_video, clip_start, clip_end)
+        else:
+            shot_segments = [(0.0, duration, mode, 0.5)]
+
+        if len(shot_segments) == 1:
+            _, _, seg_mode, seg_cx = shot_segments[0]
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-ss",
+                f"{clip_start:.3f}",
+                "-i",
+                str(source_video.resolve()),
+                "-t",
+                f"{duration:.3f}",
+                *_build_video_filter_args(seg_mode, seg_cx, ass_path.name),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+                str(output_mp4.resolve()),
+            ]
+            proc = subprocess.run(
+                cmd,
+                cwd=tmpdir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if proc.returncode != 0 or not output_mp4.exists():
+                tail = "\n".join(proc.stderr.splitlines()[-15:])
+                raise PipelineError(f"FFmpeg failed rendering {output_mp4.name}:\n{tail}")
+            return
+
+        # Multi-shot clip: render each shot segment (video-only), concat, mux audio + subtitles
+        part_files: list[Path] = []
+        for idx, (s_rel, e_rel, seg_mode, seg_cx) in enumerate(shot_segments):
+            part_mp4 = tmp_path / f"part_{idx}.mp4"
+            seg_dur = max(0.2, e_rel - s_rel)
+            filter_args = _build_video_filter_args(seg_mode, seg_cx, None, include_audio=False)
+            part_cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-ss",
+                f"{clip_start + s_rel:.3f}",
+                "-i",
+                str(source_video.resolve()),
+                "-t",
+                f"{seg_dur:.3f}",
+                *filter_args,
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "20",
+                str(part_mp4),
+            ]
+            p = subprocess.run(
+                part_cmd,
+                cwd=tmpdir,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if p.returncode != 0 or not part_mp4.exists():
+                tail = "\n".join(p.stderr.splitlines()[-15:])
+                raise PipelineError(f"FFmpeg failed rendering shot {idx} of {output_mp4.name}:\n{tail}")
+            part_files.append(part_mp4)
+
+        concat_txt = tmp_path / "concat.txt"
+        concat_txt.write_text(
+            "\n".join(f"file '{pf.name}'" for pf in part_files),
+            encoding="utf-8",
+        )
+
+        final_cmd = [
             ffmpeg_exe,
             "-y",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            concat_txt.name,
             "-ss",
             f"{clip_start:.3f}",
-            "-i",
-            str(source_video.resolve()),
             "-t",
             f"{duration:.3f}",
-        ]
-
-        if mode == "split":
-            filter_complex = (
-                "[0:v]split=2[left][right];"
-                "[left]crop=iw/2:ih:0:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[top];"
-                "[right]crop=iw/2:ih:iw/2:0,scale=1080:960:force_original_aspect_ratio=increase,crop=1080:960[bot];"
-                f"[top][bot]vstack=inputs=2,ass={ass_path.name}[vout]"
-            )
-            cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]", "-map", "0:a?"])
-        elif mode == "blur":
-            filter_complex = (
-                "[0:v]split=2[bg][fg];"
-                "[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:5[bg_blur];"
-                "[fg]scale=1080:-2[fg_scaled];"
-                f"[bg_blur][fg_scaled]overlay=(W-w)/2:(H-h)/2,ass={ass_path.name}[vout]"
-            )
-            cmd.extend(["-filter_complex", filter_complex, "-map", "[vout]", "-map", "0:a?"])
-        else:
-            vf_filter = (
-                "scale=1080:1920:force_original_aspect_ratio=increase,"
-                "crop=1080:1920,"
-                f"ass={ass_path.name}"
-            )
-            cmd.extend(["-vf", vf_filter])
-
-        cmd.extend([
+            "-i",
+            str(source_video.resolve()),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a?",
+            "-vf",
+            f"ass={ass_path.name}",
             "-c:v",
             "libx264",
             "-preset",
@@ -645,13 +865,13 @@ def render_clip(
             "aac",
             "-b:a",
             "128k",
+            "-shortest",
             "-movflags",
             "+faststart",
             str(output_mp4.resolve()),
-        ])
-
+        ]
         proc = subprocess.run(
-            cmd,
+            final_cmd,
             cwd=tmpdir,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -661,7 +881,7 @@ def render_clip(
         )
         if proc.returncode != 0 or not output_mp4.exists():
             tail = "\n".join(proc.stderr.splitlines()[-15:])
-            raise PipelineError(f"FFmpeg failed rendering {output_mp4.name}:\n{tail}")
+            raise PipelineError(f"FFmpeg failed assembling {output_mp4.name}:\n{tail}")
 
 
 def save_clip_metadata(
@@ -748,7 +968,7 @@ def run_pipeline(
     whisper_model: str = "small",
     num_clips: int = 5,
     clip_length: str = "30-60s",
-    layout: str = "Center Crop",
+    layout: str = "Auto Face-Track",
     api_key: Optional[str] = None,
     log: Optional[Callable[[str], None]] = None,
     progress: Optional[Callable[[float], None]] = None,

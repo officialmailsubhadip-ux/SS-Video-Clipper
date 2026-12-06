@@ -257,12 +257,12 @@ class ClipperApp(ctk.CTk):
             width=120,
         ).grid(row=1, column=2, sticky="w", padx=(0, 16), pady=(4, 0))
 
-        # Video Layout (handles 2-person podcasts cleanly)
+        # Video Layout (Auto Face-Track handles 1-person, 2-person, and B-roll shots)
         ctk.CTkLabel(grid, text="Layout").grid(row=0, column=3, sticky="w", padx=(0, 16))
-        self.layout_var = ctk.StringVar(value="Split Top/Bottom")
+        self.layout_var = ctk.StringVar(value="Auto Face-Track")
         ctk.CTkOptionMenu(
             grid,
-            values=["Split Top/Bottom", "Fit + Blur", "Center Crop"],
+            values=["Auto Face-Track", "Fit + Blur", "Split Top/Bottom", "Center Crop"],
             variable=self.layout_var,
             width=155,
         ).grid(row=1, column=3, sticky="w", padx=(0, 16), pady=(4, 0))
