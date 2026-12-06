@@ -53,6 +53,21 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Bundle NDK libc++_shared.so for FFmpeg
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          ARM64_SO=$(find "$SDK_DIR" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | sort -V | tail -n 1)
+          ARM32_SO=$(find "$SDK_DIR" -path "*/arm-linux-androideabi/libc++_shared.so" 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$ARM64_SO" ] || [ -z "$ARM32_SO" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+            ARM64_SO=$(find "$SDK_DIR" -path "*/aarch64-linux-android/libc++_shared.so" 2>/dev/null | sort -V | tail -n 1)
+            ARM32_SO=$(find "$SDK_DIR" -path "*/arm-linux-androideabi/libc++_shared.so" 2>/dev/null | sort -V | tail -n 1)
+          fi
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/armeabi-v7a
+          cp "$ARM64_SO" android/app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          cp "$ARM32_SO" android/app/src/main/jniLibs/armeabi-v7a/libc++_shared.so
+          ls -lh android/app/src/main/jniLibs/*/libc++_shared.so
+
       - name: Build Android Release APK
         working-directory: android
         run: |
