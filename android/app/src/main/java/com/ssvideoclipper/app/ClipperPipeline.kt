@@ -206,7 +206,7 @@ object ClipperPipeline {
             val ytRoot = File(root, "youtubedl-android")
             if (ytRoot.exists()) {
                 ytRoot.walkTopDown()
-                    .filter { it.isFile && it.name.startsWith("libav") && it.name.contains(".so") }
+                    .filter { it.isFile && (it.name.endsWith(".so") || it.name.contains(".so.")) }
                     .mapNotNull { it.parentFile?.absolutePath }
                     .forEach { dirs.add(it) }
             }
