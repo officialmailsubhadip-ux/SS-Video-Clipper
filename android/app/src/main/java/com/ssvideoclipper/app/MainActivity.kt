@@ -66,6 +66,15 @@ fun ClipperScreen() {
     var apiKey by remember { mutableStateOf(prefs.getString("gemini_api_key", "") ?: "") }
     var showSettings by remember { mutableStateOf(false) }
 
+    var isRegistered by remember { mutableStateOf(UserSystem.isRegistered(context)) }
+    var showRewardSuccess by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        val info = withContext(Dispatchers.IO) { UserSystem.checkForUpdates(context) }
+        if (info != null) updateInfo = info
+    }
+
     var youtubeUrl by remember { mutableStateOf("") }
     var selectedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var numClips by remember { mutableIntStateOf(3) }
@@ -437,6 +446,178 @@ fun ClipperScreen() {
             }
         )
     }
+
+    if (!isRegistered) {
+        OnboardingDialog(
+            onUnlocked = {
+                isRegistered = true
+                showRewardSuccess = true
+            }
+        )
+    }
+
+    if (showRewardSuccess) {
+        AlertDialog(
+            onDismissRequest = { showRewardSuccess = false },
+            title = { Text("🎉 Reward Unlocked!") },
+            text = {
+                Text("Thank you for signing in and supporting SS-Video Clipper. You now have full access!")
+            },
+            confirmButton = {
+                Button(onClick = { showRewardSuccess = false }) {
+                    Text("Start Clipping")
+                }
+            }
+        )
+    }
+
+    updateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!info.isForced) updateInfo = null
+            },
+            title = {
+                Text(
+                    if (info.isForced) "Update Required (${info.latestVersion})"
+                    else "New Update: ${info.latestVersion}"
+                )
+            },
+            text = {
+                Column {
+                    Text(
+                        if (info.isForced) {
+                            "Your 3-day grace period has ended. Please update to continue using SS-Video Clipper."
+                        } else {
+                            "Current: v${UserSystem.APP_VERSION} · You can skip for ${info.daysRemaining} more day(s)."
+                        },
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(info.releaseNotes, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl))
+                    context.startActivity(intent)
+                    if (!info.isForced) updateInfo = null
+                }) {
+                    Text("Update Now")
+                }
+            },
+            dismissButton = if (!info.isForced) {
+                {
+                    TextButton(onClick = { updateInfo = null }) {
+                        Text("Later (${info.daysRemaining}d)")
+                    }
+                }
+            } else null
+        )
+    }
+}
+
+@Composable
+fun OnboardingDialog(onUnlocked: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var rating by remember { mutableIntStateOf(5) }
+    var comment by remember { mutableStateOf("") }
+    var starredClicked by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = {},
+        title = {
+            Text("Welcome! Unlock Free Access", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Sign in once, star us on GitHub, and leave a rating to unlock your reward.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Your Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Your Email") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                FilledTonalButton(
+                    onClick = {
+                        starredClicked = true
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(UserSystem.GITHUB_REPO_URL))
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (starredClicked) "Starred on GitHub ✓" else "Star on GitHub ⭐")
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("Rating:", fontSize = 13.sp)
+                    (1..5).forEach { s ->
+                        IconButton(
+                            onClick = { rating = s },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Star,
+                                contentDescription = "$s",
+                                tint = if (s <= rating) Color(0xFFFACC15) else Color(0xFF475569)
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = comment,
+                    onValueChange = { comment = it },
+                    label = { Text("Comment (optional)") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (err != null) {
+                    Text(err ?: "", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !submitting,
+                onClick = {
+                    submitting = true
+                    err = null
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            UserSystem.registerUser(context, name, email, rating, comment, starredClicked)
+                        }
+                        submitting = false
+                        res.onSuccess { onUnlocked() }
+                            .onFailure { e -> err = e.message ?: "Registration failed" }
+                    }
+                }
+            ) {
+                Text(if (submitting) "Unlocking..." else "Claim Reward")
+            }
+        }
+    )
 }
 
 @Composable

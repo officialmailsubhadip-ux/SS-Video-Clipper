@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -20,6 +21,14 @@ from .pipeline import (
     save_api_key,
 )
 from .server import PhoneModeServer, generate_qr_image
+from .user_system import (
+    APP_VERSION,
+    GITHUB_REPO_URL,
+    UpdateInfo,
+    check_for_updates,
+    is_user_registered,
+    register_user,
+)
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -144,6 +153,200 @@ class PhoneModeDialog(ctk.CTkToplevel):
         self.destroy()
 
 
+class UpdateDialog(ctk.CTkToplevel):
+    """Update notification dialog with 3-day grace period before forcing update."""
+
+    def __init__(self, parent: ctk.CTk, info: UpdateInfo) -> None:
+        super().__init__(parent)
+        self.parent = parent
+        self.info = info
+        self.title("Update Available" if not info.is_forced else "Update Required")
+        self.geometry("460x320")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+
+        heading = (
+            f"Update Required ({info.latest_version})"
+            if info.is_forced
+            else f"New Version Available: {info.latest_version}"
+        )
+        ctk.CTkLabel(
+            self,
+            text=heading,
+            font=ctk.CTkFont(size=17, weight="bold"),
+            text_color="#f87171" if info.is_forced else "#38bdf8",
+        ).pack(anchor="w", padx=20, pady=(18, 6))
+
+        sub = (
+            "Your 3-day grace period has ended. Please update to continue using SS-Video Clipper."
+            if info.is_forced
+            else f"Current version: v{APP_VERSION} · You can skip for {info.days_remaining} more day(s)."
+        )
+        ctk.CTkLabel(
+            self,
+            text=sub,
+            wraplength=420,
+            justify="left",
+            text_color="#94a3b8",
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", padx=20, pady=(0, 10))
+
+        notes_box = ctk.CTkTextbox(self, height=130)
+        notes_box.insert("1.0", info.release_notes)
+        notes_box.configure(state="disabled")
+        notes_box.pack(fill="x", padx=20, pady=(0, 14))
+
+        btn_row = ctk.CTkFrame(self, fg_color="transparent")
+        btn_row.pack(fill="x", padx=20)
+
+        ctk.CTkButton(
+            btn_row,
+            text="Download Update",
+            width=150,
+            command=self._download,
+        ).pack(side="right")
+
+        if not info.is_forced:
+            ctk.CTkButton(
+                btn_row,
+                text=f"Later ({info.days_remaining}d left)",
+                width=140,
+                fg_color="#334155",
+                hover_color="#475569",
+                command=self.destroy,
+            ).pack(side="right", padx=(0, 10))
+            self.protocol("WM_DELETE_WINDOW", self.destroy)
+        else:
+            self.protocol("WM_DELETE_WINDOW", self._exit_app)
+
+    def _download(self) -> None:
+        webbrowser.open(self.info.download_url)
+        if self.info.is_forced:
+            self._exit_app()
+        else:
+            self.destroy()
+
+    def _exit_app(self) -> None:
+        self.destroy()
+        self.parent.destroy()
+
+
+class OnboardingDialog(ctk.CTkToplevel):
+    """First-time login + GitHub star/rating/comment + reward unlock dialog."""
+
+    def __init__(self, parent: ctk.CTk) -> None:
+        super().__init__(parent)
+        self.parent = parent
+        self.title("Welcome to SS-Video Clipper")
+        self.geometry("490x500")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self.protocol("WM_DELETE_WINDOW", self._exit_app)
+
+        self._starred_clicked = False
+
+        ctk.CTkLabel(
+            self,
+            text="Unlock Free Access",
+            font=ctk.CTkFont(size=20, weight="bold"),
+        ).pack(anchor="w", padx=22, pady=(18, 4))
+
+        ctk.CTkLabel(
+            self,
+            text="Sign in once with your Name & Email, star our GitHub repo,\nand leave a quick rating/comment to unlock your reward!",
+            justify="left",
+            text_color="#94a3b8",
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", padx=22, pady=(0, 14))
+
+        ctk.CTkLabel(self, text="Your Name").pack(anchor="w", padx=22)
+        self.name_var = ctk.StringVar()
+        ctk.CTkEntry(self, textvariable=self.name_var, placeholder_text="Enter your name", width=446, height=34).pack(
+            padx=22, pady=(2, 10)
+        )
+
+        ctk.CTkLabel(self, text="Your Email").pack(anchor="w", padx=22)
+        self.email_var = ctk.StringVar()
+        ctk.CTkEntry(self, textvariable=self.email_var, placeholder_text="you@example.com", width=446, height=34).pack(
+            padx=22, pady=(2, 12)
+        )
+
+        star_row = ctk.CTkFrame(self, fg_color="transparent")
+        star_row.pack(fill="x", padx=22, pady=(0, 10))
+
+        self.star_btn = ctk.CTkButton(
+            star_row,
+            text="⭐ Star on GitHub",
+            width=180,
+            fg_color="#ca8a04",
+            hover_color="#a16207",
+            command=self._open_star,
+        )
+        self.star_btn.pack(side="left")
+
+        ctk.CTkLabel(star_row, text="Rating:", padx=12).pack(side="left")
+        self.rating_var = ctk.StringVar(value="5")
+        ctk.CTkOptionMenu(
+            star_row,
+            values=["5", "4", "3", "2", "1"],
+            variable=self.rating_var,
+            width=80,
+        ).pack(side="left")
+
+        ctk.CTkLabel(self, text="Comment / Feedback (optional)").pack(anchor="w", padx=22)
+        self.comment_box = ctk.CTkTextbox(self, height=70, width=446)
+        self.comment_box.pack(padx=22, pady=(4, 14))
+
+        self.submit_btn = ctk.CTkButton(
+            self,
+            text="Claim Reward & Unlock Access",
+            height=40,
+            font=ctk.CTkFont(size=14, weight="bold"),
+            command=self._submit,
+        )
+        self.submit_btn.pack(fill="x", padx=22)
+
+    def _open_star(self) -> None:
+        self._starred_clicked = True
+        self.star_btn.configure(text="⭐ Starred on GitHub ✓", fg_color="#16a34a", hover_color="#15803d")
+        webbrowser.open(GITHUB_REPO_URL)
+
+    def _submit(self) -> None:
+        name = self.name_var.get().strip()
+        email = self.email_var.get().strip()
+        rating = int(self.rating_var.get())
+        comment = self.comment_box.get("1.0", "end").strip()
+
+        self.submit_btn.configure(state="disabled", text="Unlocking...")
+
+        def worker() -> None:
+            ok, msg = register_user(name, email, rating, comment, self._starred_clicked)
+            if ok:
+                self.after(0, self._on_success)
+            else:
+                self.after(0, lambda: self._on_error(msg))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_success(self) -> None:
+        messagebox.showinfo(
+            "Reward Unlocked!",
+            "🎉 Reward Unlocked!\nThank you for signing in and supporting SS-Video Clipper. You now have full access!",
+            parent=self,
+        )
+        self.destroy()
+
+    def _on_error(self, msg: str) -> None:
+        self.submit_btn.configure(state="normal", text="Claim Reward & Unlock Access")
+        messagebox.showerror("Registration Failed", msg, parent=self)
+
+    def _exit_app(self) -> None:
+        self.destroy()
+        self.parent.destroy()
+
+
 class ClipperApp(ctk.CTk):
     """Main desktop window for SS-Video Clipper."""
 
@@ -160,6 +363,18 @@ class ClipperApp(ctk.CTk):
         self._phone_dialog: PhoneModeDialog | None = None
 
         self._build_ui()
+        self.after(300, self._run_startup_checks)
+
+    def _run_startup_checks(self) -> None:
+        if not is_user_registered():
+            OnboardingDialog(self)
+
+        def _check_update() -> None:
+            info = check_for_updates()
+            if info is not None:
+                self.after(0, lambda: UpdateDialog(self, info))
+
+        threading.Thread(target=_check_update, daemon=True).start()
 
     def _build_ui(self) -> None:
         # Header
