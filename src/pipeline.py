@@ -362,20 +362,21 @@ def select_viral_moments(
     effective_max = min(max_len, max(effective_min + 2, int(total_duration)))
     actual_clips = num_clips if total_duration >= effective_min * 2 else min(num_clips, 2)
 
-    prompt = f"""You are a viral YouTube Shorts strategist.
-Analyze the timestamped transcript below (total video duration: {total_duration:.1f} seconds) and pick the {actual_clips} best viral moments.
+    prompt = f"""You are an expert YouTube Shorts algorithm & growth strategist.
+Analyze the timestamped transcript below (total video duration: {total_duration:.1f} seconds) and pick the {actual_clips} highest-retention viral moments.
 
-Rules:
-1. Each clip MUST be between {effective_min} and {effective_max} seconds long (if the video is shorter than {min_len}s, pick the strongest self-contained segment(s) within 0 to {total_duration:.1f}s).
-2. Return exact `start` and `end` timestamps in seconds (numbers, within 0 and {total_duration:.1f}).
-3. ALL metadata (`title`, `description`, `tags`, `hook_text`) MUST be written in {lang_name} to match the spoken language of the video.
-4. For each clip return:
+Algorithm & Selection Rules:
+1. HOOK & VIEWED-VS-SWIPED: Start each clip on an immediate bold claim, surprising stat, contrarian insight, or emotional peak (never slow greetings or filler). Each clip MUST be between {effective_min} and {effective_max} seconds long (if the video is shorter than {min_len}s, pick the strongest self-contained segment(s) within 0 to {total_duration:.1f}s).
+2. COMPLETION & REWATCH: End each clip right after a clear payoff/punchline so viewers watch 100%+.
+3. Exact `start` and `end` timestamps in seconds (numbers, within 0 and {total_duration:.1f}).
+4. ALL metadata (`title`, `description`, `tags`, `hook_text`) MUST be written in {lang_name} to match the spoken language of the video.
+5. For each clip return:
    - `start`: number (seconds)
    - `end`: number (seconds)
-   - `title`: max 70 characters, include exactly 1 relevant emoji, NO false clickbait
-   - `description`: 2-3 engaging lines + a like/subscribe call-to-action + 3-5 relevant hashtags including #Shorts
-   - `tags`: array of 10-15 relevant SEO tags (strings)
-   - `hook_text`: 5-8 punchy words to display on screen for the first 2 seconds
+   - `title`: max 65 characters, front-load the main searchable keyword in the first 35 characters (before mobile Shorts truncation), spark curiosity, include exactly 1 relevant emoji, NO false clickbait
+   - `description`: Line 1: keyword-rich 1-sentence summary for YouTube Search indexing; Line 2: an engaging question to trigger comments; Line 3: short like/subscribe CTA + 4 relevant hashtags including #Shorts (1 broad + 2-3 specific)
+   - `tags`: array of 12-15 mixed SEO keywords (long-tail search phrases + broad niche + topic/entity keywords)
+   - `hook_text`: 5-8 punchy curiosity-gap words to display on screen for the first 2 seconds
 
 Return ONLY a JSON array of objects with those exact keys.
 

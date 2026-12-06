@@ -198,6 +198,22 @@ object ClipperPipeline {
         }
     }
 
+    private fun findFfmpegLibDirs(context: Context): List<String> {
+        val dirs = linkedSetOf<String>()
+        dirs.add(context.applicationInfo.nativeLibraryDir)
+        val roots = listOfNotNull(context.noBackupFilesDir, context.filesDir)
+        for (root in roots) {
+            val ytRoot = File(root, "youtubedl-android")
+            if (ytRoot.exists()) {
+                ytRoot.walkTopDown()
+                    .filter { it.isFile && it.name.startsWith("libav") && it.name.contains(".so") }
+                    .mapNotNull { it.parentFile?.absolutePath }
+                    .forEach { dirs.add(it) }
+            }
+        }
+        return dirs.toList()
+    }
+
     private fun runFfmpeg(context: Context, args: List<String>, workDir: File): Pair<Int, String> {
         ensureYoutubeDl(context) {}
         val nativeDir = context.applicationInfo.nativeLibraryDir
@@ -208,8 +224,10 @@ object ClipperPipeline {
         val cmd = listOf(ffmpegBin.absolutePath) + args
         val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
         val env = pb.environment()
+        val libPaths = findFfmpegLibDirs(context).toMutableList()
         val existingLd = env["LD_LIBRARY_PATH"] ?: ""
-        env["LD_LIBRARY_PATH"] = if (existingLd.isBlank()) nativeDir else "$nativeDir:$existingLd"
+        if (existingLd.isNotBlank()) libPaths.add(existingLd)
+        env["LD_LIBRARY_PATH"] = libPaths.joinToString(":")
         val proc = pb.start()
         val output = proc.inputStream.bufferedReader().readText()
         val code = proc.waitFor()

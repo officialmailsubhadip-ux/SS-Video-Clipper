@@ -146,19 +146,21 @@ class GeminiAudioClient(private val apiKey: String) {
         val targetCount = if (totalDurationSec >= effMin * 2) numClips else minOf(numClips, 2)
 
         val prompt = """
+            You are an expert YouTube Shorts algorithm & growth strategist.
             Listen carefully to the attached audio (total duration: ${"%.1f".format(totalDurationSec)} seconds).
-            Detect the spoken language (e.g., Bangla, Hindi, English) and pick the $targetCount best viral YouTube Shorts moments.
+            Detect the spoken language (e.g., Bangla, Hindi, English) and pick the $targetCount highest-retention viral Shorts moments.
 
-            Rules:
-            1. Each clip MUST be between $effMin and $effMax seconds long (within 0 to ${"%.1f".format(totalDurationSec)}).
-            2. Write ALL metadata (title, description, tags, hook_text) AND subtitles in the EXACT spoken language of the audio.
-            3. For each clip return:
+            Algorithm & Selection Rules:
+            1. HOOK & VIEWED-VS-SWIPED: Start each clip at an immediate bold claim, surprising stat, contrarian opinion, or emotional peak (NEVER start with greetings or filler). Duration MUST be between $effMin and $effMax seconds (within 0 to ${"%.1f".format(totalDurationSec)}).
+            2. COMPLETION & REWATCH: End each clip right after a strong payoff/punchline so viewers watch 100%+.
+            3. LANGUAGE: Write ALL metadata (title, description, tags, hook_text) AND subtitles in the EXACT spoken language of the audio.
+            4. For each clip return:
                - start: number (seconds)
                - end: number (seconds)
-               - title: max 70 chars, 1 relevant emoji, NO false clickbait
-               - description: 2-3 engaging lines + like/subscribe CTA + 3-5 hashtags including #Shorts
-               - tags: array of 10-15 relevant SEO tags
-               - hook_text: 5-8 punchy words for the first 2 seconds
+               - title: max 65 chars, front-load the main searchable keyword in the first 35 chars (before mobile truncation), spark curiosity, include 1 relevant emoji, NO false clickbait
+               - description: Line 1: keyword-rich 1-sentence summary for YouTube Search indexing; Line 2: an engaging question to drive comments; Line 3: short Like/Subscribe CTA + 4 hashtags (#Shorts + 1 broad + 2 niche)
+               - tags: array of 12-15 mixed SEO keywords (long-tail search phrases + broad niche + topic/entity keywords)
+               - hook_text: 5-8 punchy curiosity-gap words to display in the first 2 seconds
                - subtitles: array of {start, end, text} chunks (3-4 words each, timestamps in seconds RELATIVE to clip start 0.0)
 
             Return ONLY a JSON array of objects.
