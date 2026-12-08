@@ -64,7 +64,12 @@ class GeminiAudioClient(private val apiKey: String) {
 
     private fun uploadAudioFile(audioFile: File, onLog: (String) -> Unit): Pair<String, String> {
         onLog("Uploading audio to Gemini Files API...")
-        val mimeType = "audio/mpeg"
+        val mimeType = when (audioFile.extension.lowercase()) {
+            "m4a", "mp4" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "wav" -> "audio/wav"
+            else -> "audio/mpeg"
+        }
         val size = audioFile.length()
 
         val metaJson = JSONObject().apply {

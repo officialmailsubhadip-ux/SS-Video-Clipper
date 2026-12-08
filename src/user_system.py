@@ -12,7 +12,7 @@ import requests
 
 from .pipeline import CONFIG_FILE
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 GITHUB_REPO = "officialmailsubhadip-ux/SS-Video-Clipper"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GITHUB_RELEASES_URL = f"{GITHUB_REPO_URL}/releases"

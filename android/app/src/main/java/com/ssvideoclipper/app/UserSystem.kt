@@ -17,7 +17,7 @@ data class AppUpdateInfo(
 )
 
 object UserSystem {
-    const val APP_VERSION = "1.4.2"
+    const val APP_VERSION = "1.4.3"
     const val GITHUB_REPO_URL = "https://github.com/officialmailsubhadip-ux/SS-Video-Clipper"
     const val GITHUB_RELEASES_URL = "$GITHUB_REPO_URL/releases"
     private const val GITHUB_LATEST_API =

@@ -2,7 +2,10 @@ package com.ssvideoclipper.app
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -13,6 +16,7 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.ByteBuffer
 
 data class RenderedClip(
     val index: Int,
@@ -85,8 +89,7 @@ object ClipperPipeline {
             throw IllegalStateException("Could not read video duration.")
         }
 
-        val audioFile = File(workDir, "audio.mp3")
-        extractAudio(context, sourceVideo, audioFile, onLog)
+        val audioFile = extractAudio(context, sourceVideo, File(workDir, "audio.mp3"), onLog)
         onProgress(0.40f)
 
         val (minLen, maxLen) = when (clipLength) {
@@ -198,17 +201,33 @@ object ClipperPipeline {
         }
     }
 
-    private fun findFfmpegLibDirs(context: Context): List<String> {
+    private fun ensureFfmpegRuntimeLibs(context: Context): List<String> {
         val dirs = linkedSetOf<String>()
-        dirs.add(context.applicationInfo.nativeLibraryDir)
+        val nativeDir = context.applicationInfo.nativeLibraryDir
+        dirs.add(nativeDir)
+        val bundledCpp = File(nativeDir, "libc++_shared.so")
+
         val roots = listOfNotNull(context.noBackupFilesDir, context.filesDir)
         for (root in roots) {
             val ytRoot = File(root, "youtubedl-android")
             if (ytRoot.exists()) {
                 ytRoot.walkTopDown()
                     .filter { it.isFile && (it.name.endsWith(".so") || it.name.contains(".so.")) }
-                    .mapNotNull { it.parentFile?.absolutePath }
-                    .forEach { dirs.add(it) }
+                    .mapNotNull { it.parentFile }
+                    .distinct()
+                    .forEach { libDir ->
+                        dirs.add(libDir.absolutePath)
+                        if (bundledCpp.exists() && libDir.absolutePath != nativeDir) {
+                            val targetCpp = File(libDir, "libc++_shared.so")
+                            if (!targetCpp.exists() || targetCpp.length() != bundledCpp.length()) {
+                                runCatching {
+                                    bundledCpp.copyTo(targetCpp, overwrite = true)
+                                    targetCpp.setReadable(true, false)
+                                    targetCpp.setExecutable(true, false)
+                                }
+                            }
+                        }
+                    }
             }
         }
         return dirs.toList()
@@ -224,17 +243,76 @@ object ClipperPipeline {
         val cmd = listOf(ffmpegBin.absolutePath) + args
         val pb = ProcessBuilder(cmd).directory(workDir).redirectErrorStream(true)
         val env = pb.environment()
-        val libPaths = findFfmpegLibDirs(context).toMutableList()
+        val libPaths = ensureFfmpegRuntimeLibs(context).toMutableList()
         val existingLd = env["LD_LIBRARY_PATH"] ?: ""
         if (existingLd.isNotBlank()) libPaths.add(existingLd)
         env["LD_LIBRARY_PATH"] = libPaths.joinToString(":")
+
+        val bundledCpp = File(nativeDir, "libc++_shared.so")
+        if (bundledCpp.exists()) {
+            val existingPreload = env["LD_PRELOAD"] ?: ""
+            env["LD_PRELOAD"] = if (existingPreload.isNotBlank()) {
+                "${bundledCpp.absolutePath}:$existingPreload"
+            } else {
+                bundledCpp.absolutePath
+            }
+        }
+
         val proc = pb.start()
         val output = proc.inputStream.bufferedReader().readText()
         val code = proc.waitFor()
         return code to output
     }
 
-    private fun extractAudio(context: Context, videoFile: File, audioOut: File, onLog: (String) -> Unit) {
+    private fun extractAudioNative(videoFile: File, m4aOut: File) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(videoFile.absolutePath)
+            var audioTrackIndex = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    audioFormat = format
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || audioFormat == null) {
+                throw IllegalStateException("No audio track found in video.")
+            }
+            extractor.selectTrack(audioTrackIndex)
+            muxer = MediaMuxer(m4aOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val muxerTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+
+            val bufferSize = if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                maxOf(256 * 1024, audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+            } else {
+                512 * 1024
+            }
+            val buffer = ByteBuffer.allocate(bufferSize)
+            val info = android.media.MediaCodec.BufferInfo()
+            while (true) {
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+                info.offset = 0
+                info.size = sampleSize
+                info.presentationTimeUs = extractor.sampleTime
+                info.flags = extractor.sampleFlags
+                muxer.writeSampleData(muxerTrack, buffer, info)
+                extractor.advance()
+            }
+        } finally {
+            runCatching { muxer?.stop() }
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun extractAudio(context: Context, videoFile: File, audioOut: File, onLog: (String) -> Unit): File {
         onLog("Extracting compressed audio for Gemini...")
         val (code, out) = runFfmpeg(
             context,
@@ -245,9 +323,16 @@ object ClipperPipeline {
             ),
             audioOut.parentFile ?: context.cacheDir
         )
-        if (code != 0 || !audioOut.exists()) {
-            throw IllegalStateException("FFmpeg audio extraction failed:\n${out.takeLast(500)}")
+        if (code == 0 && audioOut.exists() && audioOut.length() > 0) {
+            return audioOut
         }
+        onLog("FFmpeg audio extraction failed, using native Android audio extractor...")
+        val m4aOut = File(audioOut.parentFile ?: context.cacheDir, "audio.m4a")
+        extractAudioNative(videoFile, m4aOut)
+        if (!m4aOut.exists() || m4aOut.length() == 0L) {
+            throw IllegalStateException("Audio extraction failed:\n${out.takeLast(500)}")
+        }
+        return m4aOut
     }
 
     private fun writeAssFile(spec: ViralClipSpec, assFile: File) {
